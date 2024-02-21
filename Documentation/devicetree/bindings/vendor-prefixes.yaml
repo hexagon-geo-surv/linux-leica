@@ -722,6 +722,8 @@ patternProperties:
     description: HEAD acoustics
   "^hechuang,.*":
     description: Shenzhen Hechuang Intelligent Co.
+  "^hgs,.*":
+    description: Hexagon Geosystems
   "^hideep,.*":
     description: HiDeep Inc.
   "^himax,.*":

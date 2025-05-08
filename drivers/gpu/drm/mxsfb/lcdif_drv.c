@@ -51,13 +51,14 @@ static int lcdif_attach_bridge(struct lcdif_drm_private *lcdif)
 {
 	struct device *dev = lcdif->drm->dev;
 	struct device_node *ep __free(device_node) = NULL;
+	struct drm_encoder *encoder;
+	unsigned int clone_mask;
 
 	for_each_endpoint_of_node(dev->of_node, ep) {
 		struct device_node *remote __free(device_node) =
 			of_graph_get_remote_port_parent(ep);
 		struct of_endpoint of_ep;
 		struct drm_bridge *bridge;
-		struct drm_encoder *encoder;
 		struct drm_connector *connector;
 		int ret;
 
@@ -100,6 +101,21 @@ static int lcdif_attach_bridge(struct lcdif_drm_private *lcdif)
 					     "Failed to init bridge_connector for endpoint%u\n",
 					     of_ep.id);
 	}
+
+	/*
+	 * For more details abouth the matching algorithm see the code comment
+	 * on of_drm_find_bridge().
+	 */
+	if (of_graph_get_endpoint_count(dev->of_node) < 2)
+		return 0;
+
+	/* setup possible_clones */
+	clone_mask = 0;
+	list_for_each_entry(encoder, &lcdif->drm->mode_config.encoder_list, head)
+		clone_mask |= drm_encoder_mask(encoder);
+
+	list_for_each_entry(encoder, &lcdif->drm->mode_config.encoder_list, head)
+		encoder->possible_clones = clone_mask;
 
 	return 0;
 }

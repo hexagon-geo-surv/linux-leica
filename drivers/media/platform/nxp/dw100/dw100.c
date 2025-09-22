@@ -1455,9 +1455,12 @@ static void dw100_device_run(void *priv)
 
 	if (src_buf->vb2_buf.req_obj.req)
 		dw100_update_mapping(ctx);
-	else if (ctx->user_map_is_dirty)
+	else if (ctx->user_map_is_dirty) {
 		dev_warn_once(&dw_dev->pdev->dev,
 			      "V4L2 requests are required to update the vertex map dynamically\n");
+		/* Todo: Remove once userland uses requests */
+		dw100_update_mapping(ctx);
+	}
 
 	/*
 	 * As the hardware does not update any volatile controls, we can

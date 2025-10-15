@@ -11553,6 +11553,14 @@ F:	drivers/scsi/hpsa*.[ch]
 F:	include/linux/cciss*.h
 F:	include/uapi/linux/cciss*.h
 
+HEXAGON GEOSYSTEMS TLV NVMEM LAYOUT DRIVER
+M:	Robert Leussler <robert.leussler@leica-geosystems.com>
+M:	Thomas Haemmerle <thomas.haemmerle@leica-geosystems.com>
+S:	Maintained
+F:	Documentation/devicetree/bindings/nvmem/layouts/hgs,tlv-layout.yaml
+F:	drivers/nvmem/layouts/hgs-tlv-crc16.h
+F:	drivers/nvmem/layouts/hgs-tlv.c
+
 HFI1 DRIVER
 M:	Dennis Dalessandro <dennis.dalessandro@cornelisnetworks.com>
 L:	linux-rdma@vger.kernel.org

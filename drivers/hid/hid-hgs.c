@@ -259,6 +259,18 @@ static int hgs_backlight_register(struct hgs_ctx *ctx, struct hid_field *field, 
 	return 0;
 }
 
+static void hgs_backlight_apply_initial(struct hgs_ctx *ctx)
+{
+	struct backlight_device *bl_dev = ctx->backlight.dev;
+	u32 brightness = ctx->backlight.default_brightness;
+
+	if (IS_ERR_OR_NULL(bl_dev) || !brightness)
+		return;
+
+	bl_dev->props.brightness = min_t(u32, brightness, bl_dev->props.max_brightness);
+	backlight_update_status(bl_dev);
+}
+
 static int hgs_register_backlight_from_reports(struct hgs_ctx *ctx)
 {
 	struct hid_report_enum *re = &ctx->hid->report_enum[HID_OUTPUT_REPORT];
@@ -290,6 +302,8 @@ static int hgs_register_backlight_from_reports(struct hgs_ctx *ctx)
 
 	ctx->backlight.resume_delay_us = 0;
 	of_property_read_u32(np_backlight, "resume-delay-us", &ctx->backlight.resume_delay_us);
+	ctx->backlight.default_brightness = 0;
+	of_property_read_u32(np_backlight, "default-brightness", &ctx->backlight.default_brightness);
 	of_node_put(np_backlight);
 	name = devm_kasprintf(&ctx->hid->dev, GFP_KERNEL, "backlight-%s",
 			      dev_name(ctx->hid->dev.parent));
@@ -522,6 +536,7 @@ static int hgs_hid_probe(struct hid_device *hdev, const struct hid_device_id *id
 		return ret;
 	}
 
+	hgs_backlight_apply_initial(ctx);
 	hgs_leds_apply_initial(ctx);
 
 	ret = devm_add_action_or_reset(&hdev->dev, hgs_cleanup_action, ctx);

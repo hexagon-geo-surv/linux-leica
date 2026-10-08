@@ -70,6 +70,7 @@ struct hgs_backlight {
 	struct backlight_device *dev;
 	struct hid_field *field;
 	u32 resume_delay_us;
+	u32 default_brightness;
 };
 
 struct hgs_ctx {

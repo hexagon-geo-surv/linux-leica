@@ -137,6 +137,14 @@ static int parse_led_nodes_from_dt(struct hgs_ctx *ctx, struct device_node *np_l
 	return valid_led;
 }
 
+static void hgs_leds_apply_initial(struct hgs_ctx *ctx)
+{
+	struct hgs_led *led;
+
+	list_for_each_entry(led, &ctx->led_list, list)
+		hgs_led_write_hid_field(led, ctx, led->cdev.brightness);
+}
+
 static int hgs_register_leds_from_reports(struct hgs_ctx *ctx)
 {
 	struct hid_report_enum *re = &ctx->hid->report_enum[HID_OUTPUT_REPORT];
@@ -513,6 +521,8 @@ static int hgs_hid_probe(struct hid_device *hdev, const struct hid_device_id *id
 		dev_err(&hdev->dev, "hid_hw_start failed: %d\n", ret);
 		return ret;
 	}
+
+	hgs_leds_apply_initial(ctx);
 
 	ret = devm_add_action_or_reset(&hdev->dev, hgs_cleanup_action, ctx);
 	if (ret) {

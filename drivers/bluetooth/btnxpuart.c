@@ -209,6 +209,7 @@ struct btnxpuart_dev {
 	u32 secondary_baudrate;
 	enum bootloader_param_change timeout_changed;
 	enum bootloader_param_change baudrate_changed;
+	unsigned long fw_v3_baud_switch;
 	bool helper_downloaded;
 
 	struct ps_data psdata;
@@ -371,6 +372,7 @@ static u8 crc8_table[CRC8_TABLE_SIZE];
 #define DEFAULT_H2C_WAKEUP_MODE	WAKEUP_METHOD_BREAK
 #define DEFAULT_PS_MODE		PS_MODE_ENABLE
 #define FW_INIT_BAUDRATE	HCI_NXP_PRI_BAUDRATE
+#define FW_V3_BAUD_SWITCH_TIMEOUT_MS	300
 
 static struct sk_buff *nxp_drv_send_cmd(struct hci_dev *hdev, u16 opcode,
 					u32 plen,
@@ -746,6 +748,7 @@ static int nxp_download_firmware(struct hci_dev *hdev)
 	nxpdev->fw_dnld_v3_offset = 0;
 	nxpdev->fw_v3_offset_correction = 0;
 	nxpdev->baudrate_changed = not_changed;
+	nxpdev->fw_v3_baud_switch = 0;
 	nxpdev->timeout_changed = not_changed;
 	nxpdev->helper_downloaded = false;
 
@@ -1193,6 +1196,16 @@ static void nxp_handle_fw_download_error(struct hci_dev *hdev, struct v3_data_re
 	}
 }
 
+static void nxp_fw_v3_baud_fallback(struct btnxpuart_dev *nxpdev)
+{
+	nxpdev->fw_v3_baud_switch = 0;
+	nxpdev->baudrate_changed = not_changed;
+	nxpdev->fw_v3_offset_correction -= sizeof(struct uart_config);
+	serdev_device_set_flow_control(nxpdev->serdev, false);
+	serdev_device_set_baudrate(nxpdev->serdev, HCI_NXP_PRI_BAUDRATE);
+	nxpdev->current_baudrate = HCI_NXP_PRI_BAUDRATE;
+}
+
 static int nxp_recv_fw_req_v3(struct hci_dev *hdev, struct sk_buff *skb)
 {
 	struct btnxpuart_dev *nxpdev = hci_get_drvdata(hdev);
@@ -1208,6 +1221,7 @@ static int nxp_recv_fw_req_v3(struct hci_dev *hdev, struct sk_buff *skb)
 	if (!req || !nxpdev->fw)
 		goto free_skb;
 
+	nxpdev->fw_v3_baud_switch = 0;
 	err = __le16_to_cpu(req->error);
 
 	if (!err) {
@@ -1216,17 +1230,25 @@ static int nxp_recv_fw_req_v3(struct hci_dev *hdev, struct sk_buff *skb)
 			nxpdev->timeout_changed = changed;
 		if (nxpdev->baudrate_changed == cmd_sent)
 			nxpdev->baudrate_changed = changed;
+	} else if (err & NXP_CRC_RX_ERROR &&
+		   nxpdev->baudrate_changed != changed &&
+		   __le16_to_cpu(req->len) == sizeof(struct uart_config)) {
+		/* The bootloader rejected the uart_config and asks for it
+		 * again, at the rate it still uses. A CRC NAK would only make
+		 * it repeat the request.
+		 */
+		if (nxpdev->baudrate_changed == cmd_sent) {
+			bt_dev_warn(hdev, "Bootloader rejected the uart_config, falling back to %u baud",
+				    HCI_NXP_PRI_BAUDRATE);
+			nxp_fw_v3_baud_fallback(nxpdev);
+		}
+		nxp_send_ack(NXP_ACK_V3, hdev);
 	} else {
 		nxp_handle_fw_download_error(hdev, req);
 		if (nxpdev->timeout_changed == cmd_sent &&
 		    err == NXP_CRC_RX_ERROR) {
 			nxpdev->fw_v3_offset_correction -= nxpdev->fw_v3_prev_sent;
 			nxpdev->timeout_changed = not_changed;
-		}
-		if (nxpdev->baudrate_changed == cmd_sent &&
-		    err == NXP_CRC_RX_ERROR) {
-			nxpdev->fw_v3_offset_correction -= nxpdev->fw_v3_prev_sent;
-			nxpdev->baudrate_changed = not_changed;
 		}
 		goto free_skb;
 	}
@@ -1243,6 +1265,7 @@ static int nxp_recv_fw_req_v3(struct hci_dev *hdev, struct sk_buff *skb)
 		nxpdev->new_baudrate = nxpdev->secondary_baudrate;
 		if (nxp_fw_change_baudrate(hdev, len)) {
 			nxpdev->baudrate_changed = cmd_sent;
+			nxpdev->fw_v3_baud_switch = jiffies ?: 1;
 			serdev_device_set_baudrate(nxpdev->serdev,
 						   nxpdev->secondary_baudrate);
 			serdev_device_set_flow_control(nxpdev->serdev, true);
@@ -1769,6 +1792,17 @@ static size_t btnxpuart_receive_buf(struct serdev_device *serdev,
 				     nxp_recv_pkts, ARRAY_SIZE(nxp_recv_pkts));
 	if (IS_ERR(nxpdev->rx_skb)) {
 		int err = PTR_ERR(nxpdev->rx_skb);
+
+		/* The bootloader rejected the new baud rate and still talks
+		 * at the old one.
+		 */
+		if (is_fw_downloading(nxpdev) && nxpdev->fw_v3_baud_switch &&
+		    time_after(jiffies, nxpdev->fw_v3_baud_switch +
+			       msecs_to_jiffies(FW_V3_BAUD_SWITCH_TIMEOUT_MS))) {
+			bt_dev_warn(nxpdev->hdev, "No bootloader response at %u baud, falling back to %u",
+				    nxpdev->secondary_baudrate, HCI_NXP_PRI_BAUDRATE);
+			nxp_fw_v3_baud_fallback(nxpdev);
+		}
 		/* Safe to ignore out-of-sync bootloader signatures */
 		if (!is_fw_downloading(nxpdev) &&
 		    !ind_reset_in_progress(nxpdev))

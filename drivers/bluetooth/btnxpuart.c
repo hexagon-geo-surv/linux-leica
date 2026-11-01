@@ -1221,6 +1221,13 @@ static int nxp_recv_fw_req_v3(struct hci_dev *hdev, struct sk_buff *skb)
 	if (!req || !nxpdev->fw)
 		goto free_skb;
 
+	if (crc8(crc8_table, (u8 *)req, sizeof(*req),
+		 crc8(crc8_table, &hci_skb_pkt_type(skb), 1, 0xff))) {
+		bt_dev_warn_ratelimited(hdev, "Dropping bootloader request with a bad CRC");
+		kfree_skb(skb);
+		return 0;
+	}
+
 	nxpdev->fw_v3_baud_switch = 0;
 	err = __le16_to_cpu(req->error);
 

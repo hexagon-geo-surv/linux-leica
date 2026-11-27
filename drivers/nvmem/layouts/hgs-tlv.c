@@ -34,7 +34,7 @@
 #define HGS_TLV_CRC8_POLY	0xd5
 #define HGS_TLV_DATA_CRC_SZ	2
 
-/* Number of attempts per record before the whole section is given up on */
+/* Number of attempts to read a record, the I2C link may be flaky */
 #define HGS_TLV_MAX_TRIES	4
 
 /* enum hgs_tag - Hexagon Geosystems TLV tag id */
@@ -425,7 +425,7 @@ static int hgs_tlv_scan_section(struct nvmem_layout *layout, u32 offset,
 	/* A corrupt header must not send the walker outside the device */
 	nvmem_sz = nvmem_dev_size(nvmem);
 	if (offset < sizeof(struct hgs_tlv_hdr) || offset > nvmem_sz ||
-	    nvmem_sz - offset < HGS_TLV_MIN_LEN) {
+	    nvmem_sz - offset < sizeof(struct hgs_tlv)) {
 		dev_err(dev, "Invalid %s-section offset:%#x\n",
 			hgs_section_to_string(section), offset);
 		return -EINVAL;
@@ -460,6 +460,7 @@ static int hgs_tlv_add_cell(struct device *dev, struct nvmem_device *nvmem,
 			    const struct hgs_tlv_rec *rec)
 {
 	struct nvmem_cell_info cell = { };
+	unsigned int try;
 	int ret;
 
 	cell.name = hgs_tlv_cell_name(rec->tag);
@@ -469,9 +470,16 @@ static int hgs_tlv_add_cell(struct device *dev, struct nvmem_device *nvmem,
 		return 0;
 	}
 
+	/* The communication channel may be flaky, so retry reading the data */
+	for (try = 0; try < HGS_TLV_MAX_TRIES; try++) {
+		ret = hgs_data_crc_is_valid(dev, nvmem,
+					    rec->offset + sizeof(struct hgs_tlv),
+					    rec->len - sizeof(struct hgs_tlv));
+		if (!ret)
+			break;
+	}
+
 	/* An older record would be outdated, so don't fall back to it */
-	ret = hgs_data_crc_is_valid(dev, nvmem, rec->offset + sizeof(struct hgs_tlv),
-				    rec->len - sizeof(struct hgs_tlv));
 	if (ret == -EBADMSG) {
 		dev_warn(dev, "Error bad TLV CRC-16 detected, skip nvmem-cell:%s\n",
 			 cell.name);
@@ -528,11 +536,11 @@ static int hgs_tlv_parse_table(struct nvmem_layout *layout)
 	struct nvmem_device *nvmem = layout->nvmem;
 	struct device *dev = &layout->dev;
 	struct device_node *layout_np;
+	struct hgs_tlv_rec *rec, *tmp;
 	u32 main_sec, backup_sec;
 	struct hgs_tlv_hdr hdr;
 	LIST_HEAD(backup_recs);
 	LIST_HEAD(main_recs);
-	struct hgs_tlv_rec *rec;
 	int ret;
 
 	ret = nvmem_device_read(nvmem, 0, sizeof(hdr), &hdr);
@@ -564,13 +572,13 @@ static int hgs_tlv_parse_table(struct nvmem_layout *layout)
 		goto out;
 	}
 
-	/*
-	 * Ignore all errors for now. If something went wrong while adding
-	 * the cells, all cells added up to then are still available.
-	 */
-	list_for_each_entry(rec, &main_recs, entry)
-		if (hgs_tlv_add_cell(dev, nvmem, layout_np, rec))
-			goto put;
+	/* A tag that failed is left to the backup section */
+	list_for_each_entry_safe(rec, tmp, &main_recs, entry) {
+		if (hgs_tlv_add_cell(dev, nvmem, layout_np, rec)) {
+			list_del(&rec->entry);
+			kfree(rec);
+		}
+	}
 
 	/* The backup section is only used for tags missing from main */
 	list_for_each_entry(rec, &backup_recs, entry) {
@@ -580,11 +588,9 @@ static int hgs_tlv_parse_table(struct nvmem_layout *layout)
 			continue;
 		}
 
-		if (hgs_tlv_add_cell(dev, nvmem, layout_np, rec))
-			break;
+		hgs_tlv_add_cell(dev, nvmem, layout_np, rec);
 	}
 
-put:
 	of_node_put(layout_np);
 out:
 	hgs_tlv_free_recs(&backup_recs);

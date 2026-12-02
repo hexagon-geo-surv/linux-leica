@@ -29,8 +29,9 @@ Description:	Read-only. Returns a string describing a failed firmware
 		where <STATUS> will be one of the status strings described
 		for the status sysfs file and <ERROR> will be one of the
 		following: "hw-error", "timeout", "user-abort", "device-busy",
-		"invalid-file-size", "read-write-error", "flash-wearout". The
-		error sysfs file is only meaningful when the current firmware
+		"invalid-file-size", "read-write-error", "flash-wearout",
+		"firmware-invalid".
+		The error sysfs file is only meaningful when the current firmware
 		upload status is "idle". If this file is read while a firmware
 		transfer is in progress, then the read will fail with EBUSY.
 

@@ -83,16 +83,21 @@ static const struct fsl_ldb_devdata fsl_ldb_devdata[] = {
 	},
 };
 
+struct fsl_ldb_bridge {
+	struct drm_bridge bridge;
+};
+
 struct fsl_ldb {
 	struct device *dev;
-	struct drm_bridge bridge;
-	struct drm_bridge *panel_bridge;
+	struct drm_bridge *bridge[2];
+	struct drm_bridge *panel_bridge[2];
 	struct clk *clk;
 	struct regmap *regmap;
 	const struct fsl_ldb_devdata *devdata;
 	bool ch0_enabled;
 	bool ch1_enabled;
 	bool use_termination_resistor;
+	bool dual_encoder;
 };
 
 static bool fsl_ldb_is_dual(const struct fsl_ldb *fsl_ldb)
@@ -102,7 +107,7 @@ static bool fsl_ldb_is_dual(const struct fsl_ldb *fsl_ldb)
 
 static inline struct fsl_ldb *to_fsl_ldb(struct drm_bridge *bridge)
 {
-	return container_of(bridge, struct fsl_ldb, bridge);
+	return bridge->driver_private;;
 }
 
 static unsigned long fsl_ldb_link_frequency(struct fsl_ldb *fsl_ldb, int clock)
@@ -118,8 +123,16 @@ static int fsl_ldb_attach(struct drm_bridge *bridge,
 			  enum drm_bridge_attach_flags flags)
 {
 	struct fsl_ldb *fsl_ldb = to_fsl_ldb(bridge);
+	unsigned int idx = encoder->index;
 
-	return drm_bridge_attach(encoder, fsl_ldb->panel_bridge,
+	/*
+	 * For more details abouth the matching algorithm see the code comment
+	 * on of_drm_find_bridge().
+	 */
+	if (idx > 1)
+		return -EINVAL;
+
+	return drm_bridge_attach(encoder, fsl_ldb->panel_bridge[idx],
 				 bridge, flags);
 }
 
@@ -296,23 +309,60 @@ static const struct drm_bridge_funcs funcs = {
 static int fsl_ldb_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	struct device_node *panel_node;
+	struct device_node *panel_node, *panel_node2;
 	struct device_node *remote1 __free(device_node) = NULL;
 	struct device_node *remote2 __free(device_node) = NULL;
 	struct drm_panel *panel;
 	struct fsl_ldb *fsl_ldb;
 	int dual_link;
 
-	fsl_ldb = devm_drm_bridge_alloc(dev, struct fsl_ldb, bridge, &funcs);
-	if (IS_ERR(fsl_ldb))
-		return PTR_ERR(fsl_ldb);
+	fsl_ldb = devm_kzalloc(dev, sizeof(*fsl_ldb), GFP_KERNEL);
+	if (!fsl_ldb)
+		return -ENOMEM;
 
 	fsl_ldb->devdata = of_device_get_match_data(dev);
 	if (!fsl_ldb->devdata)
 		return -EINVAL;
 
 	fsl_ldb->dev = &pdev->dev;
-	fsl_ldb->bridge.of_node = dev->of_node;
+
+	fsl_ldb->bridge[0] =
+		(struct drm_bridge *)devm_drm_bridge_alloc(dev, struct fsl_ldb_bridge,
+							   bridge, &funcs);
+	if (!fsl_ldb->bridge[0])
+		return -ENOMEM;
+
+	fsl_ldb->bridge[0]->of_node = dev->of_node;
+	fsl_ldb->bridge[0]->driver_private = fsl_ldb;
+
+        /* Locate the remote ports and the panel node */
+        remote1 = of_graph_get_remote_node(dev->of_node, 1, 0);
+        remote2 = of_graph_get_remote_node(dev->of_node, 2, 0);
+        fsl_ldb->ch0_enabled = (remote1 != NULL);
+        fsl_ldb->ch1_enabled = (remote2 != NULL);
+        panel_node = remote1 ? remote1 : remote2;
+
+	/*
+	 * For more details abouth the matching algorithm see the code comment
+	 * on of_drm_find_bridge().
+	 */
+	if ((remote1 && remote2) && (remote1 != remote2)) {
+		fsl_ldb->ch1_enabled = false;
+		fsl_ldb->dual_encoder = true;
+		panel_node = remote1;
+		panel_node2 = remote2;
+	}
+
+	if (fsl_ldb->dual_encoder) {
+		fsl_ldb->bridge[1] =
+			(struct drm_bridge *)devm_drm_bridge_alloc(dev, struct fsl_ldb_bridge,
+								   bridge, &funcs);
+		if (!fsl_ldb->bridge[1])
+			return -ENOMEM;
+
+		fsl_ldb->bridge[1]->of_node = dev->of_node;
+		fsl_ldb->bridge[1]->driver_private = fsl_ldb;
+	}
 
 	fsl_ldb->clk = devm_clk_get(dev, "ldb");
 	if (IS_ERR(fsl_ldb->clk))
@@ -324,18 +374,12 @@ static int fsl_ldb_probe(struct platform_device *pdev)
 		return dev_err_probe(dev, PTR_ERR(fsl_ldb->regmap),
 				     "Failed to get regmap\n");
 
-	/* Locate the remote ports and the panel node */
-	remote1 = of_graph_get_remote_node(dev->of_node, 1, 0);
-	remote2 = of_graph_get_remote_node(dev->of_node, 2, 0);
-	fsl_ldb->ch0_enabled = (remote1 != NULL);
-	fsl_ldb->ch1_enabled = (remote2 != NULL);
-	panel_node = remote1 ? remote1 : remote2;
-
 	if (!fsl_ldb->ch0_enabled && !fsl_ldb->ch1_enabled)
 		return dev_err_probe(dev, -ENXIO, "No panel node found");
 
 	dev_dbg(dev, "Using %s\n",
 		fsl_ldb_is_dual(fsl_ldb) ? "dual-link mode" :
+		fsl_ldb->dual_encoder ? "dual-encoder mode" :
 		fsl_ldb->ch0_enabled ? "channel 0" : "channel 1");
 
 	panel = of_drm_find_panel(panel_node);
@@ -345,11 +389,21 @@ static int fsl_ldb_probe(struct platform_device *pdev)
 	if (of_property_present(dev->of_node, "nxp,enable-termination-resistor"))
 		fsl_ldb->use_termination_resistor = true;
 
-	fsl_ldb->panel_bridge = devm_drm_panel_bridge_add(dev, panel);
-	drm_panel_put(panel);
-	if (IS_ERR(fsl_ldb->panel_bridge))
-		return dev_err_probe(dev, PTR_ERR(fsl_ldb->panel_bridge),
+	fsl_ldb->panel_bridge[0] = devm_drm_panel_bridge_add(dev, panel);
+	if (IS_ERR(fsl_ldb->panel_bridge[0]))
+		return dev_err_probe(dev, PTR_ERR(fsl_ldb->panel_bridge[0]),
 				     "drm panel-bridge add failed\n");
+
+	if (fsl_ldb->dual_encoder) {
+		panel = of_drm_find_panel(panel_node2);
+		if (IS_ERR(panel))
+			return dev_err_probe(dev, PTR_ERR(panel), "2nd drm panel not found\n");
+
+		fsl_ldb->panel_bridge[1] = devm_drm_panel_bridge_add(dev, panel);
+		if (IS_ERR(fsl_ldb->panel_bridge[1]))
+			return dev_err_probe(dev, PTR_ERR(fsl_ldb->panel_bridge[1]),
+					     "2nd drm panel-bridge add failed\n");
+	}
 
 	if (fsl_ldb_is_dual(fsl_ldb)) {
 		struct device_node *port1 __free(device_node) =
@@ -370,7 +424,9 @@ static int fsl_ldb_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, fsl_ldb);
 
-	drm_bridge_add(&fsl_ldb->bridge);
+	drm_bridge_add(fsl_ldb->bridge[0]);
+	if (fsl_ldb->dual_encoder)
+		drm_bridge_add(fsl_ldb->bridge[1]);
 
 	return 0;
 }
@@ -379,7 +435,9 @@ static void fsl_ldb_remove(struct platform_device *pdev)
 {
 	struct fsl_ldb *fsl_ldb = platform_get_drvdata(pdev);
 
-	drm_bridge_remove(&fsl_ldb->bridge);
+	drm_bridge_remove(fsl_ldb->bridge[0]);
+	if (fsl_ldb->dual_encoder)
+		drm_bridge_remove(fsl_ldb->bridge[1]);
 }
 
 static const struct of_device_id fsl_ldb_match[] = {

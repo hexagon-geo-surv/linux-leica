@@ -1064,7 +1064,7 @@ static int sx9370_init_device(struct iio_dev *indio_dev)
 		break;
 	default:
 		dev_err(&data->client->dev, "Unknown device ID: 0x%04x\n",
-			FIELD_GET(SX9370_WHOAMI_MASK, val));
+			(unsigned int)FIELD_GET(SX9370_WHOAMI_MASK, val));
 		return -ENODEV;
 	}
 	dev_info(&data->client->dev, "Device ID: %s\n", indio_dev->name);

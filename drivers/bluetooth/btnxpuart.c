@@ -1807,7 +1807,7 @@ static size_t btnxpuart_receive_buf(struct serdev_device *serdev,
 		    time_after(jiffies, nxpdev->fw_v3_baud_switch +
 			       msecs_to_jiffies(FW_V3_BAUD_SWITCH_TIMEOUT_MS))) {
 			bt_dev_warn(nxpdev->hdev, "No bootloader response at %u baud, falling back to %u",
-				    HCI_NXP_SEC_BAUDRATE, HCI_NXP_PRI_BAUDRATE);
+				    nxpdev->secondary_baudrate, HCI_NXP_PRI_BAUDRATE);
 			nxp_fw_v3_baud_fallback(nxpdev);
 		}
 		/* Safe to ignore out-of-sync bootloader signatures */
